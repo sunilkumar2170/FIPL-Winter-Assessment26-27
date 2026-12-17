@@ -1,5 +1,75 @@
 # Intern Assignment: AI Support Ticket Assistant
 
+## Running my solution
+
+Needs Python 3.10 or newer. No packages to install for the default setup.
+
+```bash
+git clone <this repo>
+cd FIPL-Winter-Assessment26-27
+cp .env.example .env        # optional, defaults work without it
+
+python -m solution index --tickets data/tickets/past_tickets.json
+python -m solution predict --input my_tickets.jsonl --output predictions.jsonl
+python -m solution evaluate --gold data/tickets/practice_tickets.json --out submission/metrics.json
+python -m solution view --predictions predictions.jsonl --ticket-id T-90001 --role client
+python -m solution view --predictions predictions.jsonl --ticket-id T-90001 --role developer --user dev_17 --assigned-to dev_17
+```
+
+`predict` builds the index on its own if `index/` is missing. `evaluate -v` prints a per-ticket table
+(gold vs predicted) and `--save-predictions file.jsonl` keeps the predictions it made.
+
+To make a test input from the practice set:
+
+```bash
+python -c "import json; [print(json.dumps(x['input'])) for x in json.load(open('data/tickets/practice_tickets.json'))]" > my_tickets.jsonl
+```
+
+Tests (privacy rules, schema, out-of-scope and vague tickets, metric maths):
+
+```bash
+python -m unittest discover -s tests -t .
+```
+
+### Code layout
+
+| File | What it does |
+|---|---|
+| `solution/kb.py` | Loads past tickets and module notes. Splits every solution into a public part and a developer-only part once, at load time. Notes are cut into one chunk per "common calls" bullet. |
+| `solution/retrieval.py` | Hybrid keyword search: BM25 + character trigrams + bonus for an exact error-code match. Index is a plain JSON file in `index/`. |
+| `solution/decisions.py` | Rules for scope (R1), clarity (R2), module (R6) and prompt-injection sentences. |
+| `solution/pipeline.py` | Runs one ticket end to end: search whole ticket and each sentence, pick sources, decide developer routing (R4), build public and private answers, confidence (R7), telemetry (R8). |
+| `solution/privacy.py` | `view` output. Built from a whitelist using only `--role/--user/--assigned-to`, plus a final leak check. |
+| `solution/llm.py` | Optional LLM rewrite of the public answer. Off by default and never given the developer fix. |
+| `solution/metrics.py` | The five metrics from `validation/VALIDATION.md`. |
+| `solution/mcp_server.py` | MCP server (stdio) with two tools: `search_knowledge_base` and `analyse_ticket`. Same privacy rules as `view`. |
+| `tests/` | Unit tests and `extra_tickets.jsonl` (injection, vague, licence, hardware, empty and broken-JSON tickets). |
+
+### MCP server
+
+```bash
+python -m solution.mcp_server
+```
+
+Example Claude Desktop config (`claude_desktop_config.json`), with `cwd` set to the repo folder:
+
+```json
+{"mcpServers": {"erp-tickets": {"command": "python", "args": ["-m", "solution.mcp_server"],
+  "cwd": "/path/to/FIPL-Winter-Assessment26-27"}}}
+```
+
+### Docker
+
+```bash
+docker build -t erp-ticket-assistant .
+docker run --rm erp-ticket-assistant evaluate --gold data/tickets/practice_tickets.json --out /tmp/metrics.json
+```
+
+The default run uses no LLM, so `cost_usd` is 0. To try the LLM step set `LLM_PROVIDER` and the
+matching API key in `.env` and `pip install anthropic` (or `openai`).
+
+---
+
 > ## Important: report writing rules
 > The report must be written entirely by you, without AI assistance.
 >

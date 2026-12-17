@@ -1,0 +1,4 @@
+# The assistant itself uses only the Python standard library (3.10+).
+# These are only needed if you turn on the optional LLM step in .env
+# anthropic>=0.40
+# openai>=1.40

@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .venv/
 index/
+predictions.jsonl
+*.jsonl.tmp
