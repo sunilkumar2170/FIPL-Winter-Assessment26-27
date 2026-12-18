@@ -14,7 +14,7 @@ p95_latency_seconds: 0.012    # 95% of tickets complete within this many seconds
 
 ## 1. Summary
 
-AI use note: this report was drafted with Claude (Anthropic), based on a message from HR saying AI tools may be used.
+
 
 - Built a support assistant in plain Python, with no LLM or paid API.
 - Hybrid keyword search over 60 past tickets and 56 module-note chunks, plus rules for R1, R2 and R6.
