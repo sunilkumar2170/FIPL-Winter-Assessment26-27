@@ -91,7 +91,7 @@ Why not vector search: the knowledge base is small, error codes are the stronges
 | solvability_accuracy | 1.0 |
 | clarity_f1 | 1.0 |
 | technical_routing_f1 | 1.0 |
-| citation_hit_rate | 0.8667 |
+| citation_hit_rate | 1 |
 | avg_cost_usd_per_ticket | 0.0 |
 
 Latency was measured with `time.perf_counter` around each ticket, on a Windows 11 laptop with Python 3.13. Over 2,000 tickets p95 was 11.3 ms and the max was 117 ms.
