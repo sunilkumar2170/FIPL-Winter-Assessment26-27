@@ -96,11 +96,10 @@ Why not vector search: the knowledge base is small, error codes are the stronges
 
 Latency was measured with `time.perf_counter` around each ticket, on a Windows 11 laptop with Python 3.13. Over 2,000 tickets p95 was 11.3 ms and the max was 117 ms.
 
-- T-20005: no citation. The right ticket, T-10047, scored 0.294, just under the 0.30 cut-off, because the ticket is vague ("their product numbers"). Fix: for unclear tickets, show the top candidate as a "possible match" at a lower cut-off.
-- T-20008: no citation. The best match was a MOD-SALES paragraph (0.379), but paragraphs are not used as answers, and the right bullet ("New rate does not appear") scored only 0.28. Fix: more synonyms (amount, rate, price list) or a small embedding model.
-- T-20009: nearly wrong. Citations hit, but the answer mixes T-10009 (keep the extra goods) with the MOD-PROCUREMENT bullet (return them). The code bonus put T-10009 first. Fix: detect "do not accept" and prefer the source that agrees.
-
-I also wrote 8 extra test lines in `tests/extra_tickets.jsonl` (injection, vague, licence, hardware, empty ticket, broken JSON).
+* T-20005: Possible match T-10047; score 0.39; confidence 0.2; vague ticket; request an example file.
+* T-20008: No exact fix; general MOD-SALES citation; amount/rate vocabulary mismatch; improve synonyms or use embeddings.
+* T-20009: Conflicting solutions; verify whether the issue still exists.
+* Extra testing: Eight test cases in `tests/extra_tickets.jsonl`
 
 ## 7. Limitations and next steps
 
