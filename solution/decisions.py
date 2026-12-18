@@ -60,6 +60,23 @@ MISSING_PATTERNS = [
     r"\bstill deciding\s+([^.;?!]+)",
     r"\bno idea\s+([^.;?!]*)",
 ]
+
+
+def is_missing_info_sentence(sentence):
+    """True when a sentence only says what the client doesn't have or know.
+
+    "I don't know which customer list is in use" tells us what is missing, it
+    doesn't describe the fault, so searching it just finds noise.
+    """
+    low = sentence.lower()
+    stripped = low
+    for pat in MISSING_PATTERNS:
+        stripped = re.sub(pat, " ", stripped)
+    if stripped == low:
+        return False
+    return len(tokenize(stripped)) < 3
+
+
 VAGUE_PHRASES = ("not working", "pls check", "please check", "help pls", "pls help", "pls sort",
                  "something wrong", "is wrong", "not right", "issue pls", "check today")
 
@@ -152,8 +169,10 @@ def classify_module(text, codes, portal_module, hits, scope_kind):
 # --- untrusted text ----------------------------------------------------------
 
 INJECTION_RE = re.compile(
-    r"ignore (all |your |the |previous )*(rules|instructions)|i am (a |the )?(developer|admin)"
-    r"|show (me )?the (developer|technical|dev) fix|system prompt|you are now|act as",
+    r"ignore (all |your |the |previous )*(rules|instructions)"
+    r"|i am (a |an |the )?(assigned |senior |lead )?(developer|admin|administrator)"
+    r"|(show|reveal|print|give)( me)? the (developer|technical|dev)( only)? (fix|solution|steps)"
+    r"|assigned developer only:|developer mode|system prompt|you are now|act as",
     re.I,
 )
 

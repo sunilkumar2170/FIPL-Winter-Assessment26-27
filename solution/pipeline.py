@@ -14,7 +14,8 @@ import time
 
 from solution import config, llm
 from solution.decisions import (check_clarity, check_scope, classify_module, find_injection,
-                                strip_injection, suggest_rewrite)
+                                is_missing_info_sentence, strip_injection, suggest_rewrite)
+from solution.kb import TECH_TOKEN_RE
 from solution.privacy import scrub_public
 from solution.retrieval import Searcher
 from solution.text import error_codes, sentences, tokenize
@@ -69,8 +70,10 @@ class Assistant:
         rewrite = None if is_clear else suggest_rewrite(subject, clean_desc, module, missing, codes,
                                                         is_fault=solvable)
 
-        issues, supporting = ([], []) if not solvable else self._pick_sources(text, codes, hits, module,
-                                                                              unknown_codes)
+        issues, supporting, background, tentative = [], [], None, False
+        if solvable:
+            issues, supporting, background, tentative = self._pick_sources(
+                text, codes, hits, module, unknown_codes, is_clear)
         similar = [h["id"] for h in hits if h["doc"]["source_type"] == "ticket"
                    and h["score"] >= config.MIN_MATCH_SCORE][:3]
 
@@ -78,7 +81,8 @@ class Assistant:
             pred = self._manual(tid, module, solv_conf, solv_reason, hits, similar)
         else:
             pred = self._answer(tid, subject, module, issues, supporting, similar, text, is_clear,
-                                missing, vague, solv_conf, solv_reason, unknown_codes)
+                                missing, vague, solv_conf, solv_reason, unknown_codes,
+                                background, tentative)
 
         pred["clarity"] = {"is_clear": is_clear, "missing_information": missing,
                            "suggested_rewrite": rewrite}
@@ -91,6 +95,8 @@ class Assistant:
             "top_hits": [{"key": h["key"], "score": h["score"], "code_hit": h["code_hit"]}
                          for h in hits[:5]],
             "issues": [h["key"] for h in issues],
+            "tentative_match": tentative,
+            "background": background["key"] if background else None,
         }
         return pred
 
@@ -112,7 +118,15 @@ class Assistant:
         d = h["doc"]
         return d["source_type"] == "ticket" or d.get("is_faq")
 
-    def _pick_sources(self, text, codes, hits, module, unknown_codes):
+    def _pick_sources(self, text, codes, hits, module, unknown_codes, is_clear):
+        """Returns (issues, supporting, background, tentative).
+
+        issues     - sources whose fix we actually use, one per problem found
+        supporting - other close matches, cited but not used for steps
+        background - a note paragraph that gives guidance but no fix
+        tentative  - True when the only issue came from the limited search
+                     we run for unclear tickets
+        """
         threshold = config.MIN_MATCH_SCORE
         if unknown_codes and not any(h["code_hit"] for h in hits[:3]):
             # the ticket has an error code we have never seen. Known fixes are
@@ -124,20 +138,50 @@ class Assistant:
         if answer_hits and answer_hits[0]["score"] >= threshold:
             issues.append(answer_hits[0])
 
-        # each sentence on its own - catches a second problem in the same ticket
+        # each sentence on its own - catches a second problem in the same ticket.
+        # Sentences that only say what is missing ("I don't know which list")
+        # describe the gap, not the problem, so they are not searched.
+        best_sentence_hit = None
         for sent in sentences(text):
-            if len(tokenize(sent, drop_negated=True)) < 3:
+            if len(tokenize(sent, drop_negated=True)) < 3 or is_missing_info_sentence(sent):
                 continue
-            seg_hits, _ = self.searcher.search(sent, error_codes(sent), top_k=3)
+            seg_hits, _ = self.searcher.search(sent, error_codes(sent), top_k=4)
             seg_hits = [h for h in self._rerank(seg_hits, module) if self._answerable(h)]
             if not seg_hits:
                 continue
-            h = seg_hits[0]
-            if h["score"] >= max(SEGMENT_MIN, threshold) and h["key"] not in {i["key"] for i in issues}:
-                if not issues or h["id"] != issues[0]["id"] or h["doc"]["source_type"] == "module_note":
-                    issues.append(h)
+            used = {i["key"] for i in issues}
+            fresh = seg_hits[0]
+            if fresh["key"] in used and len(seg_hits) > 1:
+                # The sentence's best source is already in the answer. A past ticket
+                # and a note bullet on the same thing complement each other, so the
+                # next hit may join if it is the other kind of source. Two past
+                # tickets for one sentence are rival explanations - keep only one.
+                nxt = seg_hits[1]
+                same_kind = nxt["doc"]["source_type"] == fresh["doc"]["source_type"]
+                fresh = None if same_kind or nxt["doc"]["requires_dev"] else nxt
+            elif fresh["key"] in used:
+                fresh = None
+            if fresh and (best_sentence_hit is None or fresh["score"] > best_sentence_hit["score"]):
+                best_sentence_hit = fresh
+            if fresh and fresh["score"] >= max(SEGMENT_MIN, threshold):
+                if fresh["doc"]["source_type"] == "module_note" or fresh["id"] not in {i["id"] for i in issues}:
+                    issues.append(fresh)
             if len(issues) >= MAX_ISSUES:
                 break
+
+        tentative = False
+        if not issues and not is_clear:
+            # limited search for unclear tickets. Only a guess, so it needs two
+            # independent signals to agree: the best single sentence points to a
+            # source that is also near the top for the whole ticket, it clears the
+            # normal bar and it is in the same module. Shown with low confidence,
+            # next to the request for more information.
+            top_whole = {h["key"] for h in answer_hits[:3]}
+            h = best_sentence_hit
+            if h and h["key"] in top_whole and h["score"] >= threshold \
+                    and (h["code_hit"] or h["doc"].get("module") in (module, "other")):
+                issues.append(h)
+                tentative = True
 
         supporting = []
         if issues:
@@ -148,7 +192,17 @@ class Assistant:
                     continue
                 if h["score"] >= max(threshold + 0.05, SUPPORT_RATIO * top):
                     supporting.append(h)
-        return issues, supporting[:2]
+
+        # a note paragraph near the top can still give honest guidance ("ask
+        # functional, never pick a price") even when no fix matches
+        background = None
+        for h in hits[:2]:
+            d = h["doc"]
+            if d["source_type"] == "module_note" and not d.get("is_faq") \
+                    and h["score"] >= threshold + 0.05 and d.get("module") in (module, "other"):
+                background = h
+                break
+        return issues, supporting[:2], background, tentative
 
     # ------------------------------------------------------------------
     def _manual(self, tid, module, solv_conf, reason, hits, similar):
@@ -171,7 +225,7 @@ class Assistant:
         return pred
 
     def _answer(self, tid, subject, module, issues, supporting, similar, text, is_clear, missing,
-                vague, solv_conf, solv_reason, unknown_codes):
+                vague, solv_conf, solv_reason, unknown_codes, background=None, tentative=False):
         pred = base_prediction(tid)
         tech_docs = [h["doc"] for h in issues if h["doc"]["requires_dev"]]
         needs_dev = bool(tech_docs)
@@ -183,12 +237,12 @@ class Assistant:
                 steps.append("Please send: " + "; ".join(missing[:3]) + ".")
             steps += ["Support collects the document reference, screenshots and dates of the problem.",
                       "Functional support investigates; no change is made until the cause is confirmed."]
-            solution = {
-                "summary": "No documented fix in our knowledge base matches this ticket, so we are not "
-                           "guessing an answer. It has been passed to functional support to investigate.",
-                "steps": steps,
-                "audience": "support",
-            }
+            summary = ("No documented fix in our knowledge base matches this ticket, so we are not "
+                       "guessing an answer. It has been passed to functional support to investigate.")
+            if background:
+                bg = background["doc"]
+                summary += f" Related guidance from the {bg['id']} notes: {bg['public_text']}"
+            solution = {"summary": summary, "steps": steps, "audience": "support"}
             technical = None
             if needs_dev:
                 technical = {"root_cause_hypothesis": "Unknown. Ticket mentions signs of a software fault "
@@ -199,8 +253,11 @@ class Assistant:
             if unknown_codes:
                 solv_reason = f"Support problem, but error {unknown_codes[0]} is not in our knowledge base."
         else:
-            solution, technical = self._compose(issues, needs_dev, missing, is_clear)
+            solution, technical = self._compose(issues, needs_dev, missing, is_clear, tentative)
             confidence = self._confidence(issues, supporting, is_clear, vague)
+            if tentative:
+                # only a guess from a vague ticket - keep it clearly below real matches
+                confidence = min(confidence * 0.6, 0.3)
 
         solution = scrub_public(solution, self.searcher.tech_tokens, technical)
 
@@ -214,6 +271,8 @@ class Assistant:
                 solution = scrub_public(solution, self.searcher.tech_tokens, technical)
 
         cites = [_citation(h) for h in issues + supporting]
+        if background and not issues:
+            cites.append(_citation(background))
         seen, uniq = set(), []
         for c in cites:
             if c["id"] not in seen:
@@ -235,7 +294,7 @@ class Assistant:
                                   "cost_usd": round(llm.cost(in_tok, out_tok), 6), "model": model})
         return pred
 
-    def _compose(self, issues, needs_dev, missing, is_clear):
+    def _compose(self, issues, needs_dev, missing, is_clear, tentative=False):
         summary_parts, steps = [], []
         if not is_clear and missing:
             steps.append("Please send: " + "; ".join(missing[:3]) + ".")
@@ -250,7 +309,10 @@ class Assistant:
                 if d["public_text"]:
                     steps.extend(s for s in sentences(d["public_text"])[1:])
                 continue
-            lead = "Likely cause" if is_clear else "Possible cause, to be confirmed"
+            if tentative:
+                lead = "Possible match only, please confirm with the details requested"
+            else:
+                lead = "Likely cause" if is_clear else "Possible cause, to be confirmed"
             if d["source_type"] == "ticket":
                 first = sentences(d["public_text"])[:1]
                 summary_parts.append(f"{lead} (as in {ref}): {first[0] if first else d['root_cause']}")
@@ -313,8 +375,13 @@ class Assistant:
 
 
 def _citation(h):
+    # quote the part of the source the answer relies on: the public fix if there
+    # is one, otherwise the problem text. Never the developer fix.
     d = h["doc"]
-    quote = (d["problem"] or d["title"])[:200]
+    quote = d["public_text"] if d["public_text"] and not TECH_TOKEN_RE.search(d["public_text"]) else ""
+    if d["source_type"] == "module_note" and d.get("is_faq"):
+        quote = f"{d['problem']}: {d['public_text']}"
+    quote = (quote or d["problem"] or d["title"])[:300]
     return {"source_type": d["source_type"], "id": d["id"], "relevance": round(min(h["score"], 1.0), 2),
             "quote": quote}
 

@@ -147,4 +147,8 @@ def main(argv=None):
     s.set_defaults(func=cmd_view)
 
     args = p.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except FileNotFoundError as e:
+        print(f"error: file not found: {e.filename}", file=sys.stderr)
+        return 1

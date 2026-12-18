@@ -18,10 +18,13 @@ DEV_MARKER = "assigned developer only:"
 PUBLIC_ACTORS = ("support", "finance", "stores", "sales", "hr", "payroll", "the buyer",
                  "buyer", "ask stores", "ask the", "functional", "the client", "client")
 
-# things that only ever show up in developer fixes
+# things that only ever show up in developer fixes.
+# The table-name part must stay case-sensitive and must not follow a hyphen:
+# with re.I it also caught "ticket_id" and the note id "MOD-HR_PAYROLL", which
+# wiped the summary of every answer built from the HR/payroll notes.
 TECH_TOKEN_RE = re.compile(
-    r"\b[A-Z]{2,}_[A-Z_]{2,}\b"            # VAL_LOCK, SO_SAVE_REQUEST
-    r"|\bHF-[\d.]+-\d+\b"                    # hotfixes
+    r"(?-i:(?<![\w-])[A-Z]{2,}_[A-Z_]{2,}\b)"    # VAL_LOCK, SO_SAVE_REQUEST
+    r"|\bHF-[\d.]+-\d+\b"                          # hotfixes
     r"|\b[a-z]+(?:-[a-z]+)*-(?:worker|handler|renderer|spooler|refresher|cache)\b"
     r"|\b(?:database|sql|hotfix|patch|server|trust store|restart(?:ed|s)?|stack ?trace)\b",
     re.I,
